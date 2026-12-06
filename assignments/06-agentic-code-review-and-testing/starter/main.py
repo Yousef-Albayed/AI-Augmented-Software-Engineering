@@ -9,8 +9,10 @@ Run:
 Test:
     pytest
 """
+
 import sqlite3
 from contextlib import closing
+from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -29,20 +31,16 @@ def get_db() -> sqlite3.Connection:
 
 def init_db() -> None:
     with closing(get_db()) as conn:
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS habits (
+        conn.execute("""CREATE TABLE IF NOT EXISTS habits (
                 id   INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL
-            )"""
-        )
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS checkins (
+            )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS checkins (
                 id       INTEGER PRIMARY KEY AUTOINCREMENT,
                 habit_id INTEGER NOT NULL,
                 day      TEXT NOT NULL,
                 FOREIGN KEY (habit_id) REFERENCES habits (id)
-            )"""
-        )
+            )""")
         conn.commit()
 
 
@@ -75,11 +73,14 @@ def list_habits():
 @app.post("/habits/{habit_id}/checkin")
 def add_checkin(habit_id: int, checkin: CheckinIn):
     with closing(get_db()) as conn:
-        habit = conn.execute("SELECT id FROM habits WHERE id = ?", (habit_id,)).fetchone()
+        habit = conn.execute(
+            "SELECT id FROM habits WHERE id = ?", (habit_id,)
+        ).fetchone()
         if habit is None:
             raise HTTPException(status_code=404, detail="unknown habit")
         conn.execute(
-            "INSERT INTO checkins (habit_id, day) VALUES (?, ?)", (habit_id, checkin.day)
+            "INSERT INTO checkins (habit_id, day) VALUES (?, ?)",
+            (habit_id, checkin.day),
         )
         conn.commit()
     return {"habit_id": habit_id, "day": checkin.day}
@@ -92,3 +93,45 @@ def list_checkins(habit_id: int):
             "SELECT day FROM checkins WHERE habit_id = ? ORDER BY day", (habit_id,)
         ).fetchall()
     return [r["day"] for r in rows]
+
+
+def today() -> date:
+    """Current date; a separate function so tests can pin it."""
+    return date.today()
+
+
+def compute_streak(days: list[str], as_of: date) -> int:
+    """Count consecutive days with a check-in, ending on `as_of`.
+
+    Returns 0 if there is no check-in on `as_of` itself. Duplicate and
+    unparseable day strings are ignored.
+    """
+    checked: set[date] = set()
+    for d in days:
+        try:
+            checked.add(date.fromisoformat(d))
+        except ValueError:
+            continue
+    streak = 0
+    current = as_of
+    while current in checked:
+        streak += 1
+        current -= timedelta(days=1)
+    return streak
+
+
+@app.get("/habits/{habit_id}/streak")
+def get_streak(habit_id: int):
+    with closing(get_db()) as conn:
+        habit = conn.execute(
+            "SELECT id FROM habits WHERE id = ?", (habit_id,)
+        ).fetchone()
+        if habit is None:
+            raise HTTPException(status_code=404, detail="unknown habit")
+        rows = conn.execute(
+            "SELECT DISTINCT day FROM checkins WHERE habit_id = ?", (habit_id,)
+        ).fetchall()
+    return {
+        "habit_id": habit_id,
+        "streak": compute_streak([r["day"] for r in rows], today()),
+    }
