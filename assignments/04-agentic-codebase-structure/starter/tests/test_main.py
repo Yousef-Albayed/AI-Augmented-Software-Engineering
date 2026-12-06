@@ -22,7 +22,7 @@ def test_rejects_bad_url():
 
 
 def test_unknown_code_404():
-    r = client.get("/does-not-exist", follow_redirects=False)
+    r = client.get(f"/unknown-{uuid.uuid4().hex[:8]}", follow_redirects=False)
     assert r.status_code == 404
 
 
@@ -64,21 +64,29 @@ def test_custom_alias_invalid_characters_400():
 def test_auto_generated_code_avoids_alias_collision(tmp_path, monkeypatch):
     import main
 
-    # Use an isolated temp database for this test to control IDs reliably
-    test_db = tmp_path / "test_collision.db"
-    monkeypatch.setattr(main, "DB_PATH", test_db)
+    # Discover the second auto-generated code via public HTTP behavior in an isolated DB
+    candidate_db = tmp_path / "candidate.db"
+    monkeypatch.setattr(main, "DB_PATH", candidate_db)
     main.init_db()
 
-    # encode(2) would be the code generated for row id 2
-    colliding_code = main.encode(2)
+    r_candidate_1 = client.post("/shorten", json={"url": "https://example.com/candidate-first"})
+    assert r_candidate_1.status_code == 200
+    r_candidate_2 = client.post("/shorten", json={"url": "https://example.com/candidate-second"})
+    assert r_candidate_2.status_code == 200
+    colliding_code = r_candidate_2.json()["code"]
 
-    # First shorten creates row id 1 with custom alias equal to colliding_code
+    # Switch to a fresh isolated database and claim colliding_code on the first request
+    collision_db = tmp_path / "collision.db"
+    monkeypatch.setattr(main, "DB_PATH", collision_db)
+    main.init_db()
+
+    # First shorten creates a custom alias equal to colliding_code
     r1 = client.post("/shorten", json={"url": "https://example.com/alias-first", "alias": colliding_code})
     assert r1.status_code == 200
     assert r1.json()["code"] == colliding_code
 
-    # Second shorten without alias gets row id 2, whose standard encode is colliding_code.
-    # The app must detect the collision and pick an alternative code without failing with 500.
+    # Second shorten without alias would naturally pick colliding_code;
+    # the app must detect the collision and pick an alternative code without failing with 500.
     r2 = client.post("/shorten", json={"url": "https://example.com/auto-second"})
     assert r2.status_code == 200
     auto_code = r2.json()["code"]
