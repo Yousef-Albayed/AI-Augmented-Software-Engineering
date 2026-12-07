@@ -14,6 +14,7 @@ uvicorn main:app --reload   # http://localhost:8000  (UI at /, docs at /docs)
 - `POST /recipes` `{ "title": ..., "ingredients": [...], "tags": [...] }`
 - `GET /recipes`, `GET /recipes/{id}`
 - `GET /recipes?tag=breakfast` — only recipes having that tag (case-insensitive, whole-tag match, trimmed; unknown tag -> `[]`; blank tag = no filter)
+- `GET /shopping-list?ids=1,2,3` — merged, de-duplicated ingredients (case/whitespace-insensitive, first-seen order and spelling; 422 on bad ids, 404 on unknown ids, max 50 ids)
 
 ## Parallel work with git worktrees
 ```bash

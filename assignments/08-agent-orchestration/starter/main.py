@@ -102,3 +102,48 @@ def get_recipe(recipe_id: int):
     if row is None:
         raise HTTPException(status_code=404, detail="unknown recipe")
     return _row_to_recipe(row)
+
+
+MAX_SHOPPING_IDS = 50
+
+
+@app.get("/shopping-list")
+def shopping_list(ids: str = ""):
+    """Merge ingredients of the given recipe ids (comma-separated) into one list.
+
+    De-duplicates case-insensitively, ignoring surrounding whitespace; keeps
+    first-seen order and first-seen spelling (stripped).
+    """
+    parts = [p.strip() for p in ids.split(",")]
+    if not ids.strip() or any(p == "" for p in parts):
+        raise HTTPException(status_code=422, detail="ids must be a comma-separated list of integers, e.g. ids=1,2,3")
+    try:
+        id_list = [int(p) for p in parts]
+    except ValueError:
+        raise HTTPException(status_code=422, detail="ids must be integers, e.g. ids=1,2,3")
+    if len(id_list) > MAX_SHOPPING_IDS:
+        raise HTTPException(status_code=422, detail=f"too many ids (max {MAX_SHOPPING_IDS})")
+
+    unique_ids = list(dict.fromkeys(id_list))
+    with closing(get_db()) as conn:
+        placeholders = ",".join("?" * len(unique_ids))
+        rows = conn.execute(
+            f"SELECT * FROM recipes WHERE id IN ({placeholders})", unique_ids
+        ).fetchall()
+    by_id = {r["id"]: r for r in rows}
+    missing = [i for i in unique_ids if i not in by_id]
+    if missing:
+        raise HTTPException(
+            status_code=404, detail=f"unknown recipe id(s): {', '.join(map(str, missing))}"
+        )
+
+    seen: set[str] = set()
+    merged: list[str] = []
+    for rid in id_list:
+        for ing in json.loads(by_id[rid]["ingredients"]):
+            name = ing.strip()
+            key = name.lower()
+            if name and key not in seen:
+                seen.add(key)
+                merged.append(name)
+    return {"ids": id_list, "ingredients": merged}
