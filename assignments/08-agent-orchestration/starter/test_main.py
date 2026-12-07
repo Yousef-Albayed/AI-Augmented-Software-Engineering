@@ -8,11 +8,7 @@ client = TestClient(app)
 def test_create_and_get_recipe():
     r = client.post(
         "/recipes",
-        json={
-            "title": "Pancakes",
-            "ingredients": ["flour", "milk"],
-            "tags": ["breakfast"],
-        },
+        json={"title": "Pancakes", "ingredients": ["flour", "milk"], "tags": ["breakfast"]},
     )
     assert r.status_code == 200
     rid = r.json()["id"]
@@ -78,9 +74,7 @@ def test_tag_filter_substring_does_not_match():
 
 
 def _mk(title, ingredients):
-    return client.post(
-        "/recipes", json={"title": title, "ingredients": ingredients}
-    ).json()["id"]
+    return client.post("/recipes", json={"title": title, "ingredients": ingredients}).json()["id"]
 
 
 def test_shopping_list_merges_two_recipes():
@@ -88,10 +82,7 @@ def test_shopping_list_merges_two_recipes():
     b = _mk("B", ["eggs", "sugar"])
     r = client.get(f"/shopping-list?ids={a},{b}")
     assert r.status_code == 200
-    assert r.json() == {
-        "ids": [a, b],
-        "ingredients": ["flour", "milk", "eggs", "sugar"],
-    }
+    assert r.json() == {"ids": [a, b], "ingredients": ["flour", "milk", "eggs", "sugar"]}
 
 
 def test_shopping_list_dedupes_case_and_whitespace_keeps_first_spelling():
@@ -173,15 +164,55 @@ def test_scaled_fractions_and_mixed_numbers():
         "1.5 cup sugar",
         "4.5 cups water",
     ]
-    assert _scaled(["1/3 cup oil"], 1) == ["0.33 cup oil"]
 
 
-def test_scaled_ranges():
+def test_scaled_hyphenated_mixed_numbers():
+    assert _scaled(["1-1/2 cups flour", "2-3/4 cup milk"], 2) == [
+        "3 cups flour",
+        "5.5 cup milk",
+    ]
+
+
+def test_scaled_unicode_fractions():
+    assert _scaled(
+        ["1\u00bd cups", "\u00bd cup sugar", "\u2153 tsp", "2\u00be kg"], 2
+    ) == [
+        "3 cups",
+        "1 cup sugar",
+        "0.667 tsp",
+        "5.5 kg",
+    ]
+
+
+def test_scaled_ranges_are_normalised_to_hyphen():
     assert _scaled(["2-3 cloves garlic", "1 to 2 tbsp oil", "4\u20136 plums"], 2) == [
         "4-6 cloves garlic",
         "2-4 tbsp oil",
         "8-12 plums",
     ]
+    assert _scaled(["1/2-3/4 cup"], 2) == ["1-1.5 cup"]
+
+
+def test_scaled_descending_range_unchanged():
+    assert _scaled(["4-2 eggs"], 2) == ["4-2 eggs"]
+
+
+def test_scaled_ambiguous_quantities_unchanged():
+    assert _scaled(["1 2 eggs", "2 to 3to", "2-3to"], 2) == [
+        "1 2 eggs",
+        "2 to 3to",
+        "2-3to",
+    ]
+    assert _scaled(["1 to taste"], 2) == ["2 to taste"]
+
+
+def test_scaled_non_ascii_digits_unchanged():
+    assert _scaled(["\u0663 eggs"], 2) == ["\u0663 eggs"]
+
+
+def test_scaled_overflowing_number_unchanged():
+    huge = "9" * 400 + " grains"
+    assert _scaled([huge], 2) == [huge]
 
 
 def test_scaled_no_quantity_left_unchanged():
@@ -193,9 +224,15 @@ def test_scaled_no_quantity_left_unchanged():
     ]
 
 
-def test_scaled_fractional_factor_and_formatting():
+def test_scaled_rounding_and_formatting():
+    assert _scaled(["1/8 tsp", "1/3 cup", "3 eggs", "1 cup rice"], 1) == [
+        "0.125 tsp",
+        "0.333 cup",
+        "3 eggs",
+        "1 cup rice",
+    ]
     assert _scaled(["3 eggs", "1 cup rice"], 0.5) == ["1.5 eggs", "0.5 cup rice"]
-    assert _scaled(["1 pinch"], 0.001) == ["0 pinch"]
+    assert _scaled(["1 pinch"], 0.01) == ["0.01 pinch"]
 
 
 def test_scaled_does_not_modify_stored_recipe():
@@ -206,11 +243,29 @@ def test_scaled_does_not_modify_stored_recipe():
 
 def test_scaled_unknown_recipe_404():
     assert client.get("/recipes/99999/scaled?factor=2").status_code == 404
+    assert client.get("/recipes/99999/scaled?factor=0").status_code == 404
+
+
+def test_scaled_factor_boundaries_accepted():
+    assert _scaled(["2 eggs"], 1000) == ["2000 eggs"]
+    assert _scaled(["200 eggs"], 0.01) == ["2 eggs"]
 
 
 def test_scaled_invalid_factor_422():
     rid = _mk("Bad factor", ["2 eggs"])
-    for bad in ["0", "-1", "nan", "inf", "-inf", "abc", "", "1001", "1e308"]:
+    bad_factors = [
+        "0",
+        "-1",
+        "nan",
+        "inf",
+        "-inf",
+        "abc",
+        "",
+        "1000.01",
+        "0.009",
+        "1e308",
+    ]
+    for bad in bad_factors:
         r = client.get(f"/recipes/{rid}/scaled?factor={bad}")
         assert r.status_code == 422, bad
     assert client.get(f"/recipes/{rid}/scaled").status_code == 422

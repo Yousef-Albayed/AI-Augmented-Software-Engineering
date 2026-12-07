@@ -10,12 +10,13 @@ Run:
 Test:
     pytest
 """
-
 import json
 import math
 import re
 import sqlite3
+import unicodedata
 from contextlib import closing
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -36,12 +37,14 @@ def get_db() -> sqlite3.Connection:
 
 def init_db() -> None:
     with closing(get_db()) as conn:
-        conn.execute("""CREATE TABLE IF NOT EXISTS recipes (
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS recipes (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
                 title       TEXT NOT NULL,
                 ingredients TEXT NOT NULL,  -- JSON list of strings
                 tags        TEXT NOT NULL   -- JSON list of strings
-            )""")
+            )"""
+        )
         conn.commit()
 
 
@@ -90,8 +93,7 @@ def list_recipes(tag: str | None = None):
     wanted = tag.strip().casefold() if tag else ""
     if wanted:
         recipes = [
-            rec
-            for rec in recipes
+            rec for rec in recipes
             if any(t.strip().casefold() == wanted for t in rec["tags"])
         ]
     return recipes
@@ -100,9 +102,7 @@ def list_recipes(tag: str | None = None):
 @app.get("/recipes/{recipe_id}")
 def get_recipe(recipe_id: int):
     with closing(get_db()) as conn:
-        row = conn.execute(
-            "SELECT * FROM recipes WHERE id = ?", (recipe_id,)
-        ).fetchone()
+        row = conn.execute("SELECT * FROM recipes WHERE id = ?", (recipe_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="unknown recipe")
     return _row_to_recipe(row)
@@ -120,20 +120,13 @@ def shopping_list(ids: str = ""):
     """
     parts = [p.strip() for p in ids.split(",")]
     if not ids.strip() or any(p == "" for p in parts):
-        raise HTTPException(
-            status_code=422,
-            detail="ids must be a comma-separated list of integers, e.g. ids=1,2,3",
-        )
+        raise HTTPException(status_code=422, detail="ids must be a comma-separated list of integers, e.g. ids=1,2,3")
     try:
         id_list = [int(p) for p in parts]
     except ValueError:
-        raise HTTPException(
-            status_code=422, detail="ids must be integers, e.g. ids=1,2,3"
-        )
+        raise HTTPException(status_code=422, detail="ids must be integers, e.g. ids=1,2,3")
     if len(id_list) > MAX_SHOPPING_IDS:
-        raise HTTPException(
-            status_code=422, detail=f"too many ids (max {MAX_SHOPPING_IDS})"
-        )
+        raise HTTPException(status_code=422, detail=f"too many ids (max {MAX_SHOPPING_IDS})")
 
     unique_ids = list(dict.fromkeys(id_list))
     with closing(get_db()) as conn:
@@ -145,8 +138,7 @@ def shopping_list(ids: str = ""):
     missing = [i for i in unique_ids if i not in by_id]
     if missing:
         raise HTTPException(
-            status_code=404,
-            detail=f"unknown recipe id(s): {', '.join(map(str, missing))}",
+            status_code=404, detail=f"unknown recipe id(s): {', '.join(map(str, missing))}"
         )
 
     seen: set[str] = set()
@@ -161,18 +153,28 @@ def shopping_list(ids: str = ""):
     return {"ids": id_list, "ingredients": merged}
 
 
+MIN_FACTOR = 0.01
 MAX_FACTOR = 1000
-_NUM = r"\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?|\.\d+"  # mixed, fraction, decimal
+_VULGAR = "\u00bc-\u00be\u2150-\u215e"  # the fractions 1/4, 1/2, 3/4, 1/3, ... 7/8
+_NUM = (
+    rf"[0-9]+(?:[-\s]+[0-9]+/[0-9]+|\s*[{_VULGAR}])"  # mixed: 1 1/2, 1-1/2, 1\u00bd
+    rf"|[0-9]+/[0-9]+|[0-9]+(?:\.[0-9]+)?|\.[0-9]+|[{_VULGAR}]"
+)
 _QUANTITY_RE = re.compile(
-    rf"^(?P<lo>{_NUM})(?:\s*(?:-|\u2013|to)\s*(?P<hi>{_NUM}))?(?![\d/.])"
+    rf"(?:(?P<single>{_NUM})(?![0-9/.]|\s*[-\u2013]\s*[0-9]|\s+(?:to\s+)?[0-9])"
+    rf"|(?P<lo>{_NUM})(?:\s*[-\u2013]\s*|\s+to\s+)(?P<hi>{_NUM})(?![\w/.]))",
+    re.ASCII,
 )
 
 
 def parse_number(text: str) -> float | None:
-    """Parse '2', '1.5', '1/2' or '1 1/2'; None if the denominator is zero."""
+    """Parse '2', '1.5', '1/2', '1 1/2', '1-1/2' or '1\u00bd'; None if a denominator is 0."""
+    spaced = re.sub(rf"([{_VULGAR}])", r" \1", text)
     total = 0.0
-    for part in text.split():
-        if "/" in part:
+    for part in re.split(r"[-\s]+", spaced.strip()):
+        if re.fullmatch(rf"[{_VULGAR}]", part):
+            total += unicodedata.numeric(part)
+        elif "/" in part:
             num, den = part.split("/")
             if int(den) == 0:
                 return None
@@ -183,22 +185,28 @@ def parse_number(text: str) -> float | None:
 
 
 def format_number(value: float) -> str:
-    """Render with at most 2 decimals and no trailing zeros: 3.0 -> '3', 0.75 -> '0.75'."""
-    return f"{value:.2f}".rstrip("0").rstrip(".") or "0"
+    """Round half up to 3 decimals, no trailing zeros: 3.0 -> '3', 0.125 -> '0.125'."""
+    rounded = Decimal(repr(value)).quantize(Decimal("0.001"), ROUND_HALF_UP)
+    return f"{rounded:f}".rstrip("0").rstrip(".")
 
 
 def scale_ingredient(text: str, factor: float) -> str:
     """Scale the leading quantity (number, fraction, mixed number or range).
 
-    Text without a leading quantity, such as 'salt to taste', or with a zero
-    denominator is returned unchanged. Scaled quantities are written as decimals.
+    Text without a usable leading quantity is returned unchanged: no number
+    ('salt to taste'), a zero denominator, a descending range ('4-2'), an
+    ambiguous start ('1 2 eggs', '2-3to') or an overflowing number. Scaled
+    quantities are written as ASCII decimals and ranges as 'lo-hi' whatever
+    separator ('-', en dash, 'to') the input used.
     """
     stripped = text.strip()
     match = _QUANTITY_RE.match(stripped)
     if not match:
         return text
-    quantities = [parse_number(g) for g in match.group("lo", "hi") if g]
-    if None in quantities:
+    quantities = [parse_number(g) for g in match.group("single", "lo", "hi") if g]
+    if None in quantities or not all(math.isfinite(q * factor) for q in quantities):
+        return text
+    if quantities != sorted(quantities):
         return text
     scaled = "-".join(format_number(q * factor) for q in quantities)
     return scaled + stripped[match.end() :]
@@ -208,15 +216,15 @@ def scale_ingredient(text: str, factor: float) -> str:
 def get_scaled_recipe(recipe_id: int, factor: float):
     """Return the recipe with ingredient quantities multiplied by factor.
 
-    factor must be finite, greater than 0 and at most MAX_FACTOR, else 422.
-    The stored recipe is never changed.
+    factor must be finite and between MIN_FACTOR and MAX_FACTOR inclusive, else
+    422. An unknown recipe is a 404. The stored recipe is never changed.
     """
-    if not math.isfinite(factor) or not 0 < factor <= MAX_FACTOR:
+    recipe = get_recipe(recipe_id)
+    if not math.isfinite(factor) or not MIN_FACTOR <= factor <= MAX_FACTOR:
         raise HTTPException(
             status_code=422,
-            detail=f"factor must be greater than 0 and at most {MAX_FACTOR}",
+            detail=f"factor must be between {MIN_FACTOR} and {MAX_FACTOR}",
         )
-    recipe = get_recipe(recipe_id)
     return {
         "id": recipe["id"],
         "title": recipe["title"],
