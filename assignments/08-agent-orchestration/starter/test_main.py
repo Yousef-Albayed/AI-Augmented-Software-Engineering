@@ -8,7 +8,11 @@ client = TestClient(app)
 def test_create_and_get_recipe():
     r = client.post(
         "/recipes",
-        json={"title": "Pancakes", "ingredients": ["flour", "milk"], "tags": ["breakfast"]},
+        json={
+            "title": "Pancakes",
+            "ingredients": ["flour", "milk"],
+            "tags": ["breakfast"],
+        },
     )
     assert r.status_code == 200
     rid = r.json()["id"]
@@ -74,7 +78,9 @@ def test_tag_filter_substring_does_not_match():
 
 
 def _mk(title, ingredients):
-    return client.post("/recipes", json={"title": title, "ingredients": ingredients}).json()["id"]
+    return client.post(
+        "/recipes", json={"title": title, "ingredients": ingredients}
+    ).json()["id"]
 
 
 def test_shopping_list_merges_two_recipes():
@@ -82,7 +88,10 @@ def test_shopping_list_merges_two_recipes():
     b = _mk("B", ["eggs", "sugar"])
     r = client.get(f"/shopping-list?ids={a},{b}")
     assert r.status_code == 200
-    assert r.json() == {"ids": [a, b], "ingredients": ["flour", "milk", "eggs", "sugar"]}
+    assert r.json() == {
+        "ids": [a, b],
+        "ingredients": ["flour", "milk", "eggs", "sugar"],
+    }
 
 
 def test_shopping_list_dedupes_case_and_whitespace_keeps_first_spelling():
@@ -127,3 +136,81 @@ def test_shopping_list_empty_ids_422():
 def test_shopping_list_too_many_ids_422():
     ids = ",".join(["1"] * 51)
     assert client.get(f"/shopping-list?ids={ids}").status_code == 422
+
+
+def _scaled(ingredients, factor):
+    rid = _mk("Scale", ingredients)
+    r = client.get(f"/recipes/{rid}/scaled?factor={factor}")
+    assert r.status_code == 200
+    return r.json()["ingredients"]
+
+
+def test_scaled_response_shape():
+    rid = client.post(
+        "/recipes", json={"title": "Sc", "ingredients": ["200 g flour"], "tags": ["t"]}
+    ).json()["id"]
+    r = client.get(f"/recipes/{rid}/scaled?factor=2")
+    assert r.json() == {
+        "id": rid,
+        "title": "Sc",
+        "tags": ["t"],
+        "factor": 2.0,
+        "ingredients": ["400 g flour"],
+    }
+
+
+def test_scaled_integers_decimals_and_attached_units():
+    assert _scaled(["200 g flour", "2 eggs", "1.5 l milk", "100g butter"], 2) == [
+        "400 g flour",
+        "4 eggs",
+        "3 l milk",
+        "200g butter",
+    ]
+
+
+def test_scaled_fractions_and_mixed_numbers():
+    assert _scaled(["1/2 cup sugar", "1 1/2 cups water"], 3) == [
+        "1.5 cup sugar",
+        "4.5 cups water",
+    ]
+    assert _scaled(["1/3 cup oil"], 1) == ["0.33 cup oil"]
+
+
+def test_scaled_ranges():
+    assert _scaled(["2-3 cloves garlic", "1 to 2 tbsp oil", "4\u20136 plums"], 2) == [
+        "4-6 cloves garlic",
+        "2-4 tbsp oil",
+        "8-12 plums",
+    ]
+
+
+def test_scaled_no_quantity_left_unchanged():
+    assert _scaled(["salt to taste", "fresh basil", "", "1/0 cup odd"], 2) == [
+        "salt to taste",
+        "fresh basil",
+        "",
+        "1/0 cup odd",
+    ]
+
+
+def test_scaled_fractional_factor_and_formatting():
+    assert _scaled(["3 eggs", "1 cup rice"], 0.5) == ["1.5 eggs", "0.5 cup rice"]
+    assert _scaled(["1 pinch"], 0.001) == ["0 pinch"]
+
+
+def test_scaled_does_not_modify_stored_recipe():
+    rid = _mk("Immutable", ["2 eggs"])
+    client.get(f"/recipes/{rid}/scaled?factor=10")
+    assert client.get(f"/recipes/{rid}").json()["ingredients"] == ["2 eggs"]
+
+
+def test_scaled_unknown_recipe_404():
+    assert client.get("/recipes/99999/scaled?factor=2").status_code == 404
+
+
+def test_scaled_invalid_factor_422():
+    rid = _mk("Bad factor", ["2 eggs"])
+    for bad in ["0", "-1", "nan", "inf", "-inf", "abc", "", "1001", "1e308"]:
+        r = client.get(f"/recipes/{rid}/scaled?factor={bad}")
+        assert r.status_code == 422, bad
+    assert client.get(f"/recipes/{rid}/scaled").status_code == 422
