@@ -1,3 +1,5 @@
+import uuid
+
 from fastapi.testclient import TestClient
 
 from main import app
@@ -8,7 +10,11 @@ client = TestClient(app)
 def test_create_and_get_recipe():
     r = client.post(
         "/recipes",
-        json={"title": "Pancakes", "ingredients": ["flour", "milk"], "tags": ["breakfast"]},
+        json={
+            "title": "Pancakes",
+            "ingredients": ["flour", "milk"],
+            "tags": ["breakfast"],
+        },
     )
     assert r.status_code == 200
     rid = r.json()["id"]
@@ -36,17 +42,22 @@ def _titles(resp):
 
 
 def test_tag_filter_match_and_no_match():
-    client.post("/recipes", json={"title": "TF Omelette", "tags": ["tfbreakfast"]})
-    client.post("/recipes", json={"title": "TF Steak", "tags": ["tfdinner"]})
-    assert _titles(client.get("/recipes?tag=tfbreakfast")) == ["TF Omelette"]
-    assert _titles(client.get("/recipes?tag=tf-nonexistent")) == []
+    # Unique tags per run: recipes.db is shared and persists between test runs.
+    run = uuid.uuid4().hex[:8]
+    client.post(
+        "/recipes", json={"title": "TF Omelette", "tags": [f"tfbreakfast{run}"]}
+    )
+    client.post("/recipes", json={"title": "TF Steak", "tags": [f"tfdinner{run}"]})
+    assert _titles(client.get(f"/recipes?tag=tfbreakfast{run}")) == ["TF Omelette"]
+    assert _titles(client.get(f"/recipes?tag=tf-nonexistent{run}")) == []
 
 
 def test_tag_filter_case_insensitive_and_trimmed():
-    client.post("/recipes", json={"title": "TF Case", "tags": ["TfBrunch"]})
-    assert _titles(client.get("/recipes?tag=TFBRUNCH")) == ["TF Case"]
-    assert _titles(client.get("/recipes?tag=tfbrunch")) == ["TF Case"]
-    assert _titles(client.get("/recipes?tag=%20tfbrunch%20")) == ["TF Case"]
+    run = uuid.uuid4().hex[:8]
+    client.post("/recipes", json={"title": "TF Case", "tags": [f"TfBrunch{run}"]})
+    assert _titles(client.get(f"/recipes?tag=TFBRUNCH{run.upper()}")) == ["TF Case"]
+    assert _titles(client.get(f"/recipes?tag=tfbrunch{run}")) == ["TF Case"]
+    assert _titles(client.get(f"/recipes?tag=%20tfbrunch{run}%20")) == ["TF Case"]
 
 
 def test_tag_filter_recipe_with_several_tags():
@@ -74,7 +85,9 @@ def test_tag_filter_substring_does_not_match():
 
 
 def _mk(title, ingredients):
-    return client.post("/recipes", json={"title": title, "ingredients": ingredients}).json()["id"]
+    return client.post(
+        "/recipes", json={"title": title, "ingredients": ingredients}
+    ).json()["id"]
 
 
 def test_shopping_list_merges_two_recipes():
@@ -82,7 +95,10 @@ def test_shopping_list_merges_two_recipes():
     b = _mk("B", ["eggs", "sugar"])
     r = client.get(f"/shopping-list?ids={a},{b}")
     assert r.status_code == 200
-    assert r.json() == {"ids": [a, b], "ingredients": ["flour", "milk", "eggs", "sugar"]}
+    assert r.json() == {
+        "ids": [a, b],
+        "ingredients": ["flour", "milk", "eggs", "sugar"],
+    }
 
 
 def test_shopping_list_dedupes_case_and_whitespace_keeps_first_spelling():
