@@ -156,13 +156,14 @@ def shopping_list(ids: str = ""):
 MIN_FACTOR = 0.01
 MAX_FACTOR = 1000
 _VULGAR = "\u00bc-\u00be\u2150-\u215e"  # the fractions 1/4, 1/2, 3/4, 1/3, ... 7/8
+_START = rf"[0-9{_VULGAR}]"  # first character of a number
 _NUM = (
-    rf"[0-9]+(?:[-\s]+[0-9]+/[0-9]+|\s*[{_VULGAR}])"  # mixed: 1 1/2, 1-1/2, 1\u00bd
+    rf"[0-9]+(?:-[0-9]+/[0-9]+|\s+[0-9]+/[0-9]+|\s*[{_VULGAR}])"  # 1-1/2, 1 1/2, 1\u00bd
     rf"|[0-9]+/[0-9]+|[0-9]+(?:\.[0-9]+)?|\.[0-9]+|[{_VULGAR}]"
 )
 _QUANTITY_RE = re.compile(
-    rf"(?:(?P<single>{_NUM})(?![0-9/.]|\s*[-\u2013]\s*[0-9]|\s+(?:to\s+)?[0-9])"
-    rf"|(?P<lo>{_NUM})(?:\s*[-\u2013]\s*|\s+to\s+)(?P<hi>{_NUM})(?![\w/.]))",
+    rf"(?:(?P<single>{_NUM})(?![0-9/.]|\s*[-\u2013]\s*{_START}|\s+(?:to\s+)?{_START})"
+    rf"|(?P<lo>{_NUM})(?:\s*[-\u2013]\s*|\s+to\s+)(?P<hi>{_NUM})(?![\w/.]|\s*[-\u2013]\s*{_START}|\s+to\s+{_START}))",
     re.ASCII,
 )
 
@@ -195,7 +196,9 @@ def scale_ingredient(text: str, factor: float) -> str:
 
     Text without a usable leading quantity is returned unchanged: no number
     ('salt to taste'), a zero denominator, a descending range ('4-2'), an
-    ambiguous start ('1 2 eggs', '2-3to') or an overflowing number. Scaled
+    ambiguous start ('1 2 eggs', '2-3to', '2-3-4', '5 - 3/4') or an overflowing
+    number. A leading number is always scaled, so '1 to taste' becomes
+    '2 to taste'. Mixed numbers use an unspaced hyphen ('1-1/2'). Scaled
     quantities are written as ASCII decimals and ranges as 'lo-hi' whatever
     separator ('-', en dash, 'to') the input used.
     """

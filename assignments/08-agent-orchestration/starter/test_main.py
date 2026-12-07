@@ -206,6 +206,12 @@ def test_scaled_ambiguous_quantities_unchanged():
     assert _scaled(["1 to taste"], 2) == ["2 to taste"]
 
 
+def test_scaled_chained_or_spaced_separators_unchanged():
+    chained = ["2-3-4 x", "2-\u00bd cup", "1 to 2 to 3", "5 - 3/4 cup"]
+    assert _scaled(chained, 2) == chained
+    assert _scaled(["1 1/2 - 2 cups"], 2) == ["3-4 cups"]  # a real range
+
+
 def test_scaled_non_ascii_digits_unchanged():
     assert _scaled(["\u0663 eggs"], 2) == ["\u0663 eggs"]
 
